@@ -1,0 +1,17 @@
+# DamageNexus Wiki
+
+- [[Home|Home]]
+- [[Core Concepts|Core-Concepts]]
+- [[Public API Entry Points|Public-API]]
+- [[Java Rule API|Java-Rule-API]]
+- [[Built-in Conditions|Built-in-Conditions]]
+- [[Built-in Operations|Built-in-Operations]]
+- [[Datapack Global Rules|Datapack-Global-Rules]]
+- [[Entries and Affixes|Entries-and-Affixes]]
+- [[Custom Rule Providers|Custom-Rule-Providers]]
+- [[Custom Conditions|Custom-Conditions]]
+- [[Custom Operations|Custom-Operations]]
+- [[Phase Processors|Phase-Processors]]
+- [[Rule-Facing Context|Rule-Facing-Context]]
+- [[Pre-Multiplier Buckets|Pre-Multiplier-Buckets]]
+- [[Usage Patterns and Checklist|Usage-Patterns-and-Checklist]]
