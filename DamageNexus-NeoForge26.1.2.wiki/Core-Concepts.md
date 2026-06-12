@@ -1,171 +1,183 @@
 # Core Concepts
 
-## Managed damage
+This page defines the terms used throughout the DamageNexus API.
 
-DamageNexus only fully processes **managed** damage. A rule-facing context exposes `ctx.isManaged()` so external processors can skip damage sources that DamageNexus did not reconstruct or own.
+## Damage transaction
 
-As a user of the public API, assume:
+A damage transaction is one managed instance of damage moving through the DamageNexus pipeline.
 
-- Use `DamagePhaseProcessor.canHandle(ctx)` to filter applicability.
-- Use rule conditions when possible instead of manually checking everything inside custom processors.
-- Avoid mutating vanilla damage directly outside the DamageNexus pipeline unless the integration is intentionally compatibility-only.
+Rules and processors receive a `DamageRuleContext`. It combines two interfaces:
 
----
+- `DamageContextView` for inspecting stable transaction state;
+- `DamageMutationContext` for requesting controlled mutations.
+
+Important view methods include:
+
+```java
+boolean isManaged();
+LivingEntity attacker();
+LivingEntity victim();
+DamageSource source();
+long damageId();
+DamageChannel getInitialChannel();
+boolean hasActiveDamageInChannel(DamageChannel channel);
+DamagePhase currentPhase();
+boolean isCritical();
+boolean isDamageCancelled();
+```
+
+Mutations are requested through `try...` methods rather than by editing internal state directly. Each request returns a `DamageMutationResult`, allowing integrations to distinguish an applied mutation, a harmless no-op, and a rejected mutation.
 
 ## Damage channels
 
-A **channel** is the semantic type of damage. Built-in channel identifiers currently include:
+A damage channel identifies the semantic type of part of a damage packet.
 
-```text
-damagenexus:untyped
-damagenexus:physical
-damagenexus:fire
-damagenexus:cold
-damagenexus:lightning
-damagenexus:magic
-damagenexus:wither
-damagenexus:kinetic
-damagenexus:poison
-```
+Built-in channel identifiers include:
 
-Channels are runtime objects with dense indexes:
+| Channel | Identifier constant |
+|---|---|
+| Untyped | `DamageChannel.UNTYPED_ID` |
+| Physical | `DamageChannel.PHYSICAL_ID` |
+| Fire | `DamageChannel.FIRE_ID` |
+| Cold | `DamageChannel.COLD_ID` |
+| Lightning | `DamageChannel.LIGHTNING_ID` |
+| Magic | `DamageChannel.MAGIC_ID` |
+| Wither | `DamageChannel.WITHER_ID` |
+| Kinetic | `DamageChannel.KINETIC_ID` |
+| Poison | `DamageChannel.POISON_ID` |
 
-```java
-public record DamageChannel(Identifier id, int index)
-```
+Rules generally reference channels by `Identifier`. Runtime contexts use resolved `DamageChannel` values.
 
-For Java usage, use channel identifiers in public API calls:
-
-```java
-DamageChannel.PHYSICAL_ID
-DamageChannel.FIRE_ID
-DamageChannel.MAGIC_ID
-```
-
-For datapacks, define additional channels under:
-
-```text
-data/<namespace>/damagenexus_channels/<file>.json
-```
-
-Example:
-
-```json
-{
-  "channel": "mymod:radiant",
-  "trigger_tags": [
-    "mymod:is_radiant"
-  ],
-  "resistance_attribute": "mymod:radiant_resistance",
-  "affected_by_armor": false,
-  "priority": 100
-}
-```
-
-Field meaning:
-
-| Field | Required | Meaning |
-|---|---:|---|
-| `channel` | Yes | The channel id to register. |
-| `trigger_tags` | No | Damage type tags that cause incoming vanilla damage to resolve to this channel. |
-| `resistance_attribute` | No | Attribute id used as this channel’s resistance rating. |
-| `affected_by_armor` | No | Whether armor mitigation applies. Default: `true`. |
-| `priority` | No | Higher priority channels match first when multiple tags apply. |
-
-Unknown channel ids resolve to `damagenexus:untyped` at runtime. This is intentional as a compatibility fallback, but you should still treat unknown-channel warnings as content errors.
-
----
+A packet may contain several channels at once. For example, an attack may retain physical damage while gaining additional fire damage.
 
 ## Application buckets
 
-A **bucket** describes the source/application category of a damage amount. It controls which later systems may affect that amount.
+A `DamageApplicationBucket` records where a damage amount came from and which later systems are allowed to affect it.
 
-Common buckets:
+The built-in buckets are:
 
-| Bucket | Typical use |
+| Bucket | Intended source |
 |---|---|
-| `vanilla_melee_base` | Vanilla attack damage plus Strength/Weakness bridge. |
-| `vanilla_melee_enchantment` | Vanilla melee enchantment delta such as Sharpness/Smite-style contribution. |
-| `vanilla_weapon_special` | Vanilla special weapon damage such as mace/spear-style bonus. |
-| `vanilla_projectile_base` | Vanilla projectile base damage. |
-| `vanilla_projectile_enchantment` | Projectile enchantment contribution. |
-| `vanilla_projectile_crit_bonus` | Vanilla projectile critical bonus. |
-| `vanilla_other_base` | Fall, fire tick, explosion, magic, environment, and other non-melee/non-projectile vanilla damage. |
-| `dn_rule_base` | Normal flat damage added by DamageNexus rules. |
-| `dn_true_damage` | True damage. Bypasses generic channel/global pre multipliers, post multipliers, armor, and resistance. |
+| `VANILLA_MELEE_BASE` | Vanilla attack damage and offensive effects |
+| `VANILLA_MELEE_ENCHANTMENT` | Sharpness, Smite, Bane, and similar deltas |
+| `VANILLA_WEAPON_SPECIAL` | Weapon-specific bonuses such as mace or spear bonuses |
+| `VANILLA_PROJECTILE_BASE` | Base projectile damage |
+| `VANILLA_PROJECTILE_ENCHANTMENT` | Projectile enchantment damage |
+| `VANILLA_PROJECTILE_CRIT_BONUS` | Vanilla projectile critical bonus |
+| `VANILLA_OTHER_BASE` | Fall, fire, explosion, environmental, magic, and other vanilla damage |
+| `DN_RULE_BASE` | Normal flat damage added by DamageNexus rules |
+| `DN_TRUE_DAMAGE` | Damage that bypasses ordinary generic scaling and mitigation |
 
-Use `dn_rule_base` for ordinary added rule damage. Use `dn_true_damage` only when you deliberately want a post-style bonus that is not mitigated.
+Buckets are not merely labels. Each bucket declares whether it is affected by melee cooldown, melee criticals, projectile criticals, application pre-multipliers, channel/global pre-multipliers, post-multipliers, and mitigation.
 
----
+Use `DN_RULE_BASE` for ordinary modded flat damage. Use true damage only when bypass behavior is intentional.
 
-## Phases
+## Damage phases
 
-DamageNexus phases are ordered:
-
-| Phase | Purpose | Typical operations |
-|---|---|---|
-| `base_modification` | Add flat damage before scaling. | `add_base_damage`, `add_true_damage` |
-| `type_scaling` | Convert or scale by damage type/channel. | `convert_damage`, `gain_extra_damage`, pre multipliers |
-| `critical_hit` | Critical-hit scaling. | pre multipliers |
-| `conditional_multi` | Conditional offensive multipliers. | channel/global pre or post multipliers |
-| `global_adjustment` | Final offensive adjustment before defense locks. | channel/global pre or post multipliers |
-| `mitigation_setup` | Adjust defensive state before mitigation calculation. | temporary resistance, mitigation, armor effectiveness |
-| `final_override` | Last-stage final event amount override/cancel. | `override_final_damage`, `cancel_damage` |
-
-Phase choice matters. A rule is invalid or skipped if an operation does not support the selected phase.
-
----
-
-## Rules
-
-A **rule** is:
+DamageNexus processes a transaction through these phases:
 
 ```java
-public record DamageRuleDefinition(
-    Identifier id,
-    DamageRuleRole role,
-    DamagePhase phase,
-    int priority,
-    List<DamageRuleCondition> conditions,
-    List<DamageRuleOperation> operations,
-    DamageRuleStacking stacking,
-    Optional<Identifier> stackingGroup,
-    Optional<String> traceLabel
-)
+BASE_MODIFICATION
+TYPE_SCALING
+CRITICAL_HIT
+CONDITIONAL_MULTI
+GLOBAL_ADJUSTMENT
+MITIGATION_SETUP
+FINAL_OVERRIDE
 ```
 
-Conceptually:
+A rule belongs to exactly one phase. Its operations must support that phase.
 
-- `id`: stable id for debugging, stacking, duplicate checks, and display attribution.
-- `role`: `OFFENSIVE`, `DEFENSIVE`, or `ANY`.
-- `phase`: pipeline phase where this rule runs.
-- `priority`: higher priority runs earlier within the same phase.
-- `conditions`: all must pass unless you use `any_of` / `all_of` / `not` composition.
-- `operations`: mutations applied when conditions pass.
-- `stacking`: how duplicate or related rules are resolved.
-- `stacking_group`: optional grouping key for cross-rule stacking.
-- `trace_label`: optional friendly diagnostic label.
+Phase selection is part of the meaning of a rule. Adding flat damage, converting damage, configuring mitigation, and overriding final damage are not interchangeable actions and should occur at their designated points.
 
-Roles:
+See [[Damage Pipeline and Ordering]].
 
-| Role | Meaning |
+## Rule roles
+
+A `DamageRuleRole` describes how a rule participates in the transaction:
+
+- offensive;
+- defensive;
+- any/role-neutral.
+
+Use an offensive rule for attacker-originated bonuses. Use a defensive rule for victim-originated protection. Use `ANY` only where the rule genuinely does not depend on which side supplied it.
+
+Role is separate from source location. A rule can come from an item, projectile, entity, datapack, vanilla bridge, or Java provider.
+
+## Conditions and operations
+
+A rule has:
+
+- zero or more conditions;
+- one or more operations.
+
+All top-level conditions must pass for the rule to execute. Logical condition factories allow nested `allOf`, `anyOf`, and `not` expressions.
+
+Operations perform mutations such as:
+
+- adding base or true damage;
+- adding pre- or post-multipliers;
+- converting damage;
+- gaining extra damage from another channel;
+- adding resistance or mitigation;
+- changing armor effectiveness;
+- overriding or cancelling final damage.
+
+## Priority
+
+Rules in the same phase are ordered by descending priority. Higher values execute first.
+
+The default builder priority is `500`.
+
+Processors also have priorities. Higher-priority processors execute earlier within their phase.
+
+Priority should express a real ordering requirement. Do not assign extreme values merely to force an integration ahead of everything else.
+
+## Stacking
+
+Rule stacking determines what happens when several runtime rules share a stacking key.
+
+Available policies are:
+
+| Policy | Behavior |
 |---|---|
-| `offensive` | Runs from attacker/source-side rule contexts. |
-| `defensive` | Runs from target/defender-side rule contexts. |
-| `any` | May run in either runtime role. |
+| `STACK` | Keep every rule |
+| `UNIQUE_SOURCE` | Keep one rule per group, phase, role, and concrete runtime source |
+| `HIGHEST_VALUE` | Keep the rule with the highest operation stacking value |
+| `LOWEST_VALUE` | Keep the rule with the lowest operation stacking value |
+| `REPLACE` | Keep the selected replacement for the stacking key |
 
-Stacking policies:
+The stacking key is `stackingGroup` when present; otherwise it is the rule ID.
 
-| Policy | Meaning |
-|---|---|
-| `stack` | Always keep the rule. |
-| `unique_source` | Keep only one rule per stacking group, phase, role, and runtime source. |
-| `highest_value` | Keep highest `operation.stackingValue()`. |
-| `lowest_value` | Keep lowest `operation.stackingValue()`. |
-| `replace` | Later selected rule replaces prior rule in the same group. |
+`UNIQUE_SOURCE` includes details such as provider type, source location, source item, equipment slot, owner entity, and source entity. Two different armor slots therefore remain distinct sources.
 
----
+## Entries and affixes
 
----
+A **damage entry** is a named, displayable bundle of one or more rules.
 
-[[Home|Home]] | [[Core Concepts|Core-Concepts]] | [[Public API|Public-API]] | [[Usage Patterns|Usage-Patterns-and-Checklist]]
+An **affix** is a named, rarity-bearing bundle of one or more entries.
+
+The hierarchy is:
+
+```text
+ItemStack
+└── DamageNexusItemEntries
+    ├── direct DamageEntryDefinition values
+    └── DamageAffixDefinition values
+        └── DamageEntryDefinition values
+            └── DamageRuleDefinition values
+```
+
+Entries and affixes are stored as synchronized item data components. See [[Item Entries and Affixes]].
+
+## Contributions and traces
+
+DamageNexus records contributions with source, operation, phase, channel, bucket, value, status, and optional display metadata.
+
+Mutation results and trace labels are useful for determining:
+
+- which source added a value;
+- why a mutation was rejected;
+- which stacking rule won;
+- whether an operation ran in the wrong phase;
+- how vanilla and modded contributions interacted.
